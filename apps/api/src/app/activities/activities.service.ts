@@ -30,7 +30,8 @@ import {
   GATHER_ASSET_PROFILE_PROCESS_JOB_OPTIONS,
   NON_INVESTMENT_ACTIVITY_TYPES,
   TAG_ID_DRAFT,
-  TAG_ID_EXCLUDE_FROM_ANALYSIS
+  TAG_ID_EXCLUDE_FROM_ANALYSIS,
+  UNIT_PRICE_ACTIVITY_TYPES
 } from '@ghostfolio/common/config';
 import {
   canDeleteAssetProfile,
@@ -578,18 +579,67 @@ export class ActivitiesService {
     };
   }
 
+  /**
+   * Returns the most recent activity for an asset profile.
+   *
+   * `types` restricts which activity types are considered. Callers that treat
+   * the unit price as a stand-in for the market price pass
+   * UNIT_PRICE_ACTIVITY_TYPES, since the unit price of a DIVIDEND is the
+   * dividend per share rather than the price of a share.
+   */
   public async getLatestActivity({
     dataSource,
-    symbol
-  }: AssetProfileIdentifier) {
+    symbol,
+    types
+  }: AssetProfileIdentifier & { types?: ActivityType[] }) {
     return this.prismaService.order.findFirst({
+      include: { SymbolProfile: true },
       orderBy: {
         date: 'desc'
       },
       where: {
-        SymbolProfile: { dataSource, symbol }
+        SymbolProfile: { dataSource, symbol },
+        ...(types?.length ? { type: { in: types } } : {})
       }
     });
+  }
+
+  /**
+   * Returns the unit price of the most recent trade for an asset profile,
+   * converted into the currency of that asset profile.
+   *
+   * Used as a last resort stand-in for a market price when no quote and no
+   * historical market data are available. Only buy and sell activities are
+   * considered: the unit price of a DIVIDEND is the dividend per share, which
+   * would value the holding at a small fraction of its worth. The conversion
+   * matters because the unit price is stored in the currency of the activity,
+   * which is often the currency of the brokerage account rather than that of
+   * the asset.
+   */
+  public async getLatestUnitPriceInAssetProfileCurrency({
+    dataSource,
+    symbol
+  }: AssetProfileIdentifier): Promise<number> {
+    const latestActivity = await this.getLatestActivity({
+      dataSource,
+      symbol,
+      types: UNIT_PRICE_ACTIVITY_TYPES
+    });
+
+    if (!latestActivity) {
+      return 0;
+    }
+
+    const assetProfileCurrency = latestActivity.SymbolProfile.currency;
+
+    return (
+      (await this.exchangeRateDataService.toCurrencyAtDate(
+        latestActivity.unitPrice,
+        latestActivity.currency ?? assetProfileCurrency,
+        assetProfileCurrency,
+        latestActivity.date
+      )) ?? 0
+    );
   }
 
   public async getActivities({

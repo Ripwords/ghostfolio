@@ -247,6 +247,16 @@ export const NON_INVESTMENT_ACTIVITY_TYPES = Object.values(Type).filter(
   }
 );
 
+/**
+ * Activity types whose unit price is the price of one unit of the asset, and
+ * which may therefore stand in for a market price when no quote is available.
+ *
+ * DIVIDEND is deliberately excluded: its unit price is the dividend per share,
+ * which is a small fraction of the share price and would collapse the value of
+ * the holding if it were used as one.
+ */
+export const UNIT_PRICE_ACTIVITY_TYPES = [Type.BUY, Type.SELL] as Type[];
+
 export const PORTFOLIO_SNAPSHOT_PROCESS_JOB_NAME = 'PORTFOLIO';
 export const PORTFOLIO_SNAPSHOT_PROCESS_JOB_OPTIONS: JobOptions = {
   removeOnComplete: true
