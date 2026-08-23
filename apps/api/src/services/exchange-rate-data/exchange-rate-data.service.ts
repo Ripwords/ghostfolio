@@ -12,6 +12,7 @@ import {
 import {
   DATE_FORMAT,
   getAssetProfileIdentifier,
+  getRootCurrency,
   getYesterday,
   resetHours
 } from '@ghostfolio/common/helper';
@@ -290,65 +291,34 @@ export class ExchangeRateDataService {
       return this.toCurrency(aValue, aFromCurrency, aToCurrency);
     }
 
-    const derivedCurrencyFactor =
-      this.derivedCurrencyFactors[`${aFromCurrency}${aToCurrency}`];
     let factor: number;
 
     if (aFromCurrency === aToCurrency) {
       factor = 1;
-    } else if (derivedCurrencyFactor) {
-      factor = derivedCurrencyFactor;
     } else {
-      const dataSource =
-        this.dataProviderService.getDataSourceForExchangeRates();
-      const symbol = `${aFromCurrency}${aToCurrency}`;
+      // Derived currencies (GBp, ILA, ZAc) are sub-units that no data provider
+      // quotes. Reduce both sides to their root currency first, otherwise the
+      // lookup below builds symbols such as `USDGBp` that cannot ever exist and
+      // the conversion resolves to undefined.
+      const { factor: fromRootFactor, rootCurrency: fromRootCurrency } =
+        getRootCurrency(aFromCurrency);
+      const { factor: toRootFactor, rootCurrency: toRootCurrency } =
+        getRootCurrency(aToCurrency);
 
-      const marketData = await this.marketDataService.get({
-        dataSource,
-        symbol,
-        date: aDate
-      });
+      // Converts a value from aFromCurrency into aToCurrency assuming the two
+      // root currencies are the same, e.g. GBp -> GBP or GBp -> GBp
+      const derivedCurrencyFactor = fromRootFactor / toRootFactor;
 
-      if (marketData?.marketPrice) {
-        factor = marketData?.marketPrice;
+      if (fromRootCurrency === toRootCurrency) {
+        factor = derivedCurrencyFactor;
       } else {
-        // Calculate indirectly via base currency
+        const rootCurrencyFactor = await this.getMarketPriceFactorAtDate({
+          date: aDate,
+          fromCurrency: fromRootCurrency,
+          toCurrency: toRootCurrency
+        });
 
-        let marketPriceBaseCurrencyFromCurrency: number;
-        let marketPriceBaseCurrencyToCurrency: number;
-
-        try {
-          if (aFromCurrency === DEFAULT_CURRENCY) {
-            marketPriceBaseCurrencyFromCurrency = 1;
-          } else {
-            marketPriceBaseCurrencyFromCurrency = (
-              await this.marketDataService.get({
-                dataSource,
-                date: aDate,
-                symbol: `${DEFAULT_CURRENCY}${aFromCurrency}`
-              })
-            )?.marketPrice;
-          }
-        } catch {}
-
-        try {
-          if (aToCurrency === DEFAULT_CURRENCY) {
-            marketPriceBaseCurrencyToCurrency = 1;
-          } else {
-            marketPriceBaseCurrencyToCurrency = (
-              await this.marketDataService.get({
-                dataSource,
-                date: aDate,
-                symbol: `${DEFAULT_CURRENCY}${aToCurrency}`
-              })
-            )?.marketPrice;
-          }
-        } catch {}
-
-        // Calculate the opposite direction
-        factor =
-          (1 / marketPriceBaseCurrencyFromCurrency) *
-          marketPriceBaseCurrencyToCurrency;
+        factor = derivedCurrencyFactor * rootCurrencyFactor;
       }
     }
 
@@ -364,6 +334,71 @@ export class ExchangeRateDataService {
     );
 
     return undefined;
+  }
+
+  /**
+   * Resolves the exchange rate between two root currencies at a given date,
+   * directly if that pair is stored and otherwise indirectly via the base
+   * currency. Returns undefined when neither route can be resolved.
+   */
+  private async getMarketPriceFactorAtDate({
+    date,
+    fromCurrency,
+    toCurrency
+  }: {
+    date: Date;
+    fromCurrency: string;
+    toCurrency: string;
+  }): Promise<number> {
+    const dataSource = this.dataProviderService.getDataSourceForExchangeRates();
+
+    const marketData = await this.marketDataService.getPrecedingOrEqual({
+      dataSource,
+      date,
+      symbol: `${fromCurrency}${toCurrency}`
+    });
+
+    if (marketData?.marketPrice) {
+      return marketData.marketPrice;
+    }
+
+    // Calculate indirectly via base currency
+    let marketPriceBaseCurrencyFromCurrency: number;
+    let marketPriceBaseCurrencyToCurrency: number;
+
+    try {
+      if (fromCurrency === DEFAULT_CURRENCY) {
+        marketPriceBaseCurrencyFromCurrency = 1;
+      } else {
+        marketPriceBaseCurrencyFromCurrency = (
+          await this.marketDataService.getPrecedingOrEqual({
+            dataSource,
+            date,
+            symbol: `${DEFAULT_CURRENCY}${fromCurrency}`
+          })
+        )?.marketPrice;
+      }
+    } catch {}
+
+    try {
+      if (toCurrency === DEFAULT_CURRENCY) {
+        marketPriceBaseCurrencyToCurrency = 1;
+      } else {
+        marketPriceBaseCurrencyToCurrency = (
+          await this.marketDataService.getPrecedingOrEqual({
+            dataSource,
+            date,
+            symbol: `${DEFAULT_CURRENCY}${toCurrency}`
+          })
+        )?.marketPrice;
+      }
+    } catch {}
+
+    // Calculate the opposite direction
+    return (
+      (1 / marketPriceBaseCurrencyFromCurrency) *
+      marketPriceBaseCurrencyToCurrency
+    );
   }
 
   private async getExchangeRates({
@@ -388,16 +423,61 @@ export class ExchangeRateDataService {
       return factors;
     }
 
-    const derivedCurrencyFactor =
-      this.derivedCurrencyFactors[`${currencyFrom}${currencyTo}`];
+    // Reduce derived currencies (GBp, ILA, ZAc) to their root currency before
+    // looking anything up, since no data provider quotes a sub-unit directly
+    const { factor: fromRootFactor, rootCurrency: fromRootCurrency } =
+      getRootCurrency(currencyFrom);
+    const { factor: toRootFactor, rootCurrency: toRootCurrency } =
+      getRootCurrency(currencyTo);
 
-    if (derivedCurrencyFactor) {
+    const derivedCurrencyFactor = fromRootFactor / toRootFactor;
+
+    if (fromRootCurrency === toRootCurrency) {
       for (const date of dates) {
         factors[format(date, DATE_FORMAT)] = derivedCurrencyFactor;
       }
 
       return factors;
     }
+
+    const rootFactors = await this.getRootExchangeRates({
+      dates,
+      endDate,
+      startDate,
+      currencyFrom: fromRootCurrency,
+      currencyTo: toRootCurrency
+    });
+
+    if (derivedCurrencyFactor === 1) {
+      return rootFactors;
+    }
+
+    for (const [dateString, factor] of Object.entries(rootFactors)) {
+      factors[dateString] = factor * derivedCurrencyFactor;
+    }
+
+    return factors;
+  }
+
+  /**
+   * Resolves exchange rates between two root currencies over a date range,
+   * directly if that pair is stored and otherwise indirectly via the base
+   * currency.
+   */
+  private async getRootExchangeRates({
+    currencyFrom,
+    currencyTo,
+    dates,
+    endDate,
+    startDate
+  }: {
+    currencyFrom: string;
+    currencyTo: string;
+    dates: Date[];
+    endDate: Date;
+    startDate: Date;
+  }) {
+    const factors: { [dateString: string]: number } = {};
 
     const dataSource = this.dataProviderService.getDataSourceForExchangeRates();
     const symbol = `${currencyFrom}${currencyTo}`;

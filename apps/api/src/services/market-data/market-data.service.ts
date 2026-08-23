@@ -13,6 +13,14 @@ import {
   MarketDataState,
   Prisma
 } from '@prisma/client';
+import { subDays } from 'date-fns';
+
+/**
+ * How far back a market data lookup may fall when the requested date itself
+ * has no record. Covers weekends and consecutive public holidays without
+ * reaching so far that a real data gap goes unnoticed.
+ */
+const MAX_MARKET_DATA_LOOKBACK_DAYS = 7;
 
 @Injectable()
 export class MarketDataService {
@@ -37,6 +45,37 @@ export class MarketDataService {
         dataSource,
         symbol,
         date: resetHours(date)
+      }
+    });
+  }
+
+  /**
+   * Returns the market data for the given date, or the most recent market data
+   * before it if that exact date has none.
+   *
+   * Exchange rates and quotes are not published on weekends or public
+   * holidays, so an exact-date lookup reports "no data" for dates that are
+   * perfectly well covered by the surrounding days. The lookback is bounded so
+   * a genuine gap in the data still surfaces as a miss rather than silently
+   * valuing a holding at a long-stale price.
+   */
+  public async getPrecedingOrEqual({
+    dataSource,
+    date = new Date(),
+    maxLookbackDays = MAX_MARKET_DATA_LOOKBACK_DAYS,
+    symbol
+  }: DataGatheringItem & { maxLookbackDays?: number }): Promise<MarketData> {
+    const endDate = resetHours(date);
+
+    return this.prismaService.marketData.findFirst({
+      orderBy: [{ date: 'desc' }],
+      where: {
+        dataSource,
+        symbol,
+        date: {
+          gte: subDays(endDate, maxLookbackDays),
+          lte: endDate
+        }
       }
     });
   }

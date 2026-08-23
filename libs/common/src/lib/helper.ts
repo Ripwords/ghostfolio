@@ -581,6 +581,36 @@ export function isCurrencySymbol(aSymbol: string) {
   );
 }
 
+/**
+ * Resolves a currency to the currency an exchange rate is actually quoted in.
+ *
+ * Derived currencies (GBp, ILA, ZAc) are sub-units of a root currency and no
+ * data provider quotes them directly, so any rate lookup has to be made
+ * against the root currency and then scaled.
+ *
+ * Returns the root currency together with the factor that converts a value
+ * from `aCurrency` into that root currency, for example `GBp` -> `GBP` with a
+ * factor of `0.01`. A currency that is not derived is returned unchanged with
+ * a factor of `1`.
+ */
+export function getRootCurrency(aCurrency: string): {
+  factor: number;
+  rootCurrency: string;
+} {
+  const derivedCurrency = DERIVED_CURRENCIES.find(({ currency }) => {
+    return currency === aCurrency;
+  });
+
+  if (derivedCurrency) {
+    return {
+      factor: 1 / derivedCurrency.factor,
+      rootCurrency: derivedCurrency.rootCurrency
+    };
+  }
+
+  return { factor: 1, rootCurrency: aCurrency };
+}
+
 export function isDerivedCurrency(aCurrency: string) {
   if (aCurrency === 'USX') {
     return true;
