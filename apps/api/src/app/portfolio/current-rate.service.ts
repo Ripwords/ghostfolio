@@ -135,18 +135,18 @@ export class CurrentRateService {
           });
 
           if (!value) {
-            // Fallback to unit price of latest activity
-            const latestActivity =
-              await this.activitiesService.getLatestActivity({
-                dataSource,
-                symbol
-              });
+            // Fallback to the unit price of the latest trade, expressed in the
+            // currency of the asset profile
+            const marketPrice =
+              await this.activitiesService.getLatestUnitPriceInAssetProfileCurrency(
+                { dataSource, symbol }
+              );
 
             value = {
               dataSource,
               symbol,
               date: today,
-              marketPrice: latestActivity?.unitPrice ?? 0
+              marketPrice: marketPrice ?? 0
             };
 
             response.values.push(value);
