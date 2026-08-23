@@ -118,6 +118,71 @@ function importAssetProfile({
     });
 }
 
+/**
+ * Builds an ImportService whose activities service already holds the given
+ * activities, so a test can observe whether an import of the same activity is
+ * flagged as a duplicate.
+ */
+function createImportServiceWithExistingActivities(
+  existingActivities: unknown[]
+) {
+  const importService = new ImportService(
+    { getAccounts: () => Promise.resolve([]) } as any,
+    {
+      createActivity: ({ data }: { data: unknown }) =>
+        Promise.resolve({ ...(data as object), SymbolProfile: {} }),
+      getActivities: () =>
+        Promise.resolve({
+          activities: existingActivities,
+          count: existingActivities.length
+        })
+    } as any,
+    { buildFiltersFromQueryParams: () => [] } as any,
+    {
+      addJobToQueue: () => Promise.resolve(),
+      gatherSymbols: () => Promise.resolve()
+    } as any,
+    { validateActivities: () => Promise.resolve([]) } as any,
+    { toCurrencyAtDate: (aValue: number) => Promise.resolve(aValue) } as any,
+    { updateMany: () => Promise.resolve([]) } as any,
+    {} as any,
+    {} as any,
+    {
+      add: (assetProfile: unknown) => Promise.resolve(assetProfile),
+      getCustomSymbolProfilesByNames: () => Promise.resolve([]),
+      getSymbolProfiles: () => Promise.resolve([])
+    } as any,
+    { getTagsForUser: () => Promise.resolve([]) } as any
+  );
+
+  return importService;
+}
+
+const activityToImport = {
+  currency: 'USD',
+  dataSource: DataSource.YAHOO,
+  date: '2026-01-05T00:00:00.000Z',
+  fee: 1.5,
+  quantity: 2,
+  symbol: 'VTI',
+  type: 'BUY',
+  unitPrice: 100
+};
+
+const existingActivity = {
+  assetProfile: {
+    currency: 'USD',
+    dataSource: DataSource.YAHOO,
+    symbol: 'VTI'
+  },
+  currency: 'USD',
+  date: new Date('2026-01-05T00:00:00.000Z'),
+  fee: 1.5,
+  quantity: 2,
+  type: 'BUY',
+  unitPrice: 100
+};
+
 describe('ImportService', () => {
   describe('import with an existing asset profile', () => {
     it('reuses a global asset profile instead of cloning it under a generated symbol', async () => {
@@ -166,6 +231,65 @@ describe('ImportService', () => {
 
       expect(addedAssetProfiles).toHaveLength(1);
       expect(importedSymbol).toEqual('VTI');
+    });
+  });
+
+  describe('duplicate detection on a dry run', () => {
+    it('flags an activity that is already stored', async () => {
+      const importService = createImportServiceWithExistingActivities([
+        existingActivity
+      ]);
+
+      const [activity] = await importService.import({
+        user,
+        accountsWithBalancesDto: [],
+        activitiesDto: [activityToImport] as any,
+        assetProfilesWithMarketDataDto: [],
+        isDryRun: true,
+        maxActivitiesToImport: 100,
+        platformsDto: [],
+        tagsDto: []
+      });
+
+      expect(activity.error).toEqual({ code: 'IS_DUPLICATE' });
+    });
+
+    it('flags a duplicate when the stored activity has a null comment and the import omits it', async () => {
+      const importService = createImportServiceWithExistingActivities([
+        { ...existingActivity, comment: null }
+      ]);
+
+      const [activity] = await importService.import({
+        user,
+        accountsWithBalancesDto: [],
+        activitiesDto: [activityToImport] as any,
+        assetProfilesWithMarketDataDto: [],
+        isDryRun: true,
+        maxActivitiesToImport: 100,
+        platformsDto: [],
+        tagsDto: []
+      });
+
+      expect(activity.error).toEqual({ code: 'IS_DUPLICATE' });
+    });
+
+    it('does not flag an activity that differs in quantity', async () => {
+      const importService = createImportServiceWithExistingActivities([
+        existingActivity
+      ]);
+
+      const [activity] = await importService.import({
+        user,
+        accountsWithBalancesDto: [],
+        activitiesDto: [{ ...activityToImport, quantity: 3 }] as any,
+        assetProfilesWithMarketDataDto: [],
+        isDryRun: true,
+        maxActivitiesToImport: 100,
+        platformsDto: [],
+        tagsDto: []
+      });
+
+      expect(activity.error).toBeUndefined();
     });
   });
 });
